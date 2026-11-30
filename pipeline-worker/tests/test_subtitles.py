@@ -54,6 +54,22 @@ def test_pick_first_line_prefers_top_line_even_with_fewer_hits():
     assert all(b[3] <= 830 for b in picked)
 
 
+def test_box_from_line_uses_text_width_and_caps_height():
+    box = subtitles._box_from_line([[300, 700, 800, 850]], 1080, 1920, "bottom")
+
+    assert box["x"] == 290
+    assert box["w"] == 420  # text width + 10px padding on each side, not 65% of frame
+    assert box["h"] == 70
+    assert box["y"] == 790
+
+
+def test_box_from_line_caps_height_at_90_and_keeps_bottom():
+    box = subtitles._box_from_line([[100, 400, 780, 900]], 1080, 1920, "bottom")
+
+    assert box["h"] == 90
+    assert box["y"] == 820  # anchored to the line bottom, not its top
+
+
 def test_split_words_respects_limit():
     text = "mot hai ba bon nam sau bay tam chin muoi"
     chunks = subtitles._split_words(text, 12)

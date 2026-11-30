@@ -48,9 +48,9 @@ OCR_CONFIRM_SECONDS = float(os.getenv("SUBTITLE_OCR_CONFIRM_SECONDS", "2"))
 LINE_CLUSTER_PX = float(os.getenv("SUBTITLE_LINE_CLUSTER_PX", "24"))
 
 # Upper bound (px) for the detected subtitle band height; shared with mux.py so
-# the blur band and the box never disagree. One caption line only, so 100px is
-# already generous (even on 1080p).
-MAX_BLUR_HEIGHT = int(os.getenv("SUBTITLE_MAX_BLUR_HEIGHT", "100"))
+# the blur band and the box never disagree. Hard-capped at 90px: the blur should
+# stay a narrow strip, not cover a large part of the frame.
+MAX_BLUR_HEIGHT = min(90, int(os.getenv("SUBTITLE_MAX_BLUR_HEIGHT", "90")))
 
 # Subtitle typography. Fontsize is in ASS px on the PlayRes canvas. Long
 # segments are split into shorter cues, and each cue wraps onto at most a few
@@ -304,6 +304,41 @@ def _pick_first_line(boxes: list[list[int]]) -> list[list[int]]:
     return [b for b in boxes if band_min - 10 <= (b[2] + b[3]) / 2 <= band_max + 10]
 
 
+def _box_from_line(
+    boxes: list[list[int]],
+    width: int,
+    height: int,
+    position: str,
+    padding: int = 10,
+) -> dict:
+    """Tight blur box around one detected caption line.
+
+    The width follows the detected text extent (plus a small pad) instead of a
+    fixed percentage of the frame, so a short line does not blur a wide strip.
+    The height is capped at ``MAX_BLUR_HEIGHT`` and anchored to the line bottom,
+    so a tall detection keeps the actual caption row inside the band.
+    """
+    arr = np.asarray(boxes, dtype=int)
+    line_left = max(0, int(arr[:, 0].min()) - padding)
+    line_right = min(width, int(arr[:, 1].max()) + padding)
+    line_top = max(0, int(arr[:, 2].min()) - padding)
+    line_bottom = min(height, int(arr[:, 3].max()) + padding)
+
+    result_x = line_left
+    result_w = max(1, line_right - line_left)
+    result_h = min(MAX_BLUR_HEIGHT, max(1, line_bottom - line_top), max(1, height))
+    result_y = max(0, line_bottom - result_h)
+    result_y = min(result_y, max(0, height - result_h))
+    return {
+        "x": result_x,
+        "y": result_y,
+        "w": result_w,
+        "h": result_h,
+        "position": position,
+        "confidence": 0.9,
+    }
+
+
 def _detect_with_easyocr(video_path: Path, position: str) -> dict | None:
     """OCR-based detection, ported from the legacy video-translator-saas worker.
 
@@ -381,39 +416,17 @@ def _detect_with_easyocr(video_path: Path, position: str) -> dict | None:
     # Keep only the first (top) subtitle line; a second line is not blurred.
     best_boxes = _pick_first_line(all_boxes)
 
-    arr = np.array(best_boxes)
-    line_top = int(np.min(arr[:, 2]))
-    line_bottom = int(np.max(arr[:, 3]))
-
-    padding = 10
-    # Anchor to this single line and cap the band height at MAX_BLUR_HEIGHT.
-    result_y = max(0, line_top - padding)
-    if width > height:
-        result_w = int(width * 0.65)
-        result_x = int((width - result_w) / 2)
-    else:
-        result_w = width - 2 * padding
-        result_x = padding
-    line_h = max(1, line_bottom - line_top + 2 * padding)
-    result_h = min(MAX_BLUR_HEIGHT, line_h, max(1, height - result_y))
-
+    box = _box_from_line(best_boxes, width, height, position)
     logger.info(
         "OCR subtitle region: x=%d y=%d w=%d h=%d (first line: %d detections, %d total)",
-        result_x,
-        result_y,
-        result_w,
-        result_h,
+        box["x"],
+        box["y"],
+        box["w"],
+        box["h"],
         len(best_boxes),
         len(all_boxes),
     )
-    return {
-        "x": result_x,
-        "y": result_y,
-        "w": result_w,
-        "h": result_h,
-        "position": position,
-        "confidence": 0.9,
-    }
+    return box
 
 
 async def detect_subtitle_box(
